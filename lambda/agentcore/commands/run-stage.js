@@ -574,12 +574,14 @@ const buildReviewerPrompt = ({
   // Forwarded like runReviewer's dispatchPersona call does, so this renders
   // the exact prompt the reviewer runs with when a language is set (#784).
   conversationLanguage = null,
+  attachments = [],
 }) =>
   composePersonaPrompt({
     brief: buildReviewerBrief({ stage, unit, reviewerAgent, round }),
     persona: reviewerPersona,
     knowledge,
     conversationLanguage,
+    attachments,
     role: 'reviewer',
     stageId: stage.stageId,
     // The reviewer's MCP role carries neither checkpoint tool and no
@@ -671,6 +673,7 @@ const runReviewer = async ({
   // Conversation language from the intent META (#784); review findings follow
   // it like every other persona's prose.
   conversationLanguage = null,
+  attachments = [],
 }) => {
   const brief = buildReviewerBrief({ stage, unit, reviewerAgent, round });
   await store
@@ -698,6 +701,7 @@ const runReviewer = async ({
     knowledge,
     brief,
     conversationLanguage,
+    attachments,
     cli,
     cliModels,
     tierModels,
@@ -4544,6 +4548,7 @@ const runStageAttempt = async (
         cliModels,
         tierModels,
         conversationLanguage,
+        attachments: attachmentRefs,
         env,
         redirectEnv,
         workspaceDir,
@@ -5365,6 +5370,7 @@ const runStageAttempt = async (
         knowledge: reviewerMethodology,
         round,
         conversationLanguage,
+        attachments: attachmentRefs,
         cli,
         cliModels,
         tierModels,

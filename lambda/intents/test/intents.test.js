@@ -16637,6 +16637,11 @@ describe('native engine', () => {
 });
 
 describe('files supplied with a human answer', () => {
+  const enableGateAttachments = (intentId) => {
+    const meta = procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+    meta.orchestratorRunId ||= 'attachment-run';
+    meta.gateAttachmentsRunId = meta.orchestratorRunId;
+  };
   it.each(
     ['pending', 'answered', 'superseded'].flatMap((gateStatus) =>
       [false, true].map((steering) => ({ gateStatus, steering })),
@@ -16662,6 +16667,7 @@ describe('files supplied with a human answer', () => {
         attachmentRevision: 0,
         pendingGateAttachments: [file],
       });
+      enableGateAttachments(id);
       let raced = false;
       ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
         if (input.TransactItems.some((item) => item.Update?.Key.sk === 'HUMAN#h1')) {
@@ -16771,6 +16777,54 @@ describe('files supplied with a human answer', () => {
       queryStringParameters,
       ...claims(sub),
     });
+  it.each([undefined, null, 'retired-run'])(
+    'rejects unsupported uploads and file answers before saving (%s)',
+    async (confirmation) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+      Object.assign(meta, {
+        status: 'WAITING',
+        orchestratorRunId: 'active-run',
+        gateAttachmentsRunId: confirmation,
+        pendingGateAttachments: [
+          {
+            attachmentId: 'a1',
+            humanTaskId: 'h1',
+            filename: 'design.pdf',
+            uploadedAt: new Date().toISOString(),
+            s3Key: `intent-attachments/committed/${id}/a1.pdf`,
+            s3VersionId: 'v1',
+          },
+        ],
+      });
+      const before = structuredClone(meta);
+      const upload = await reserve(sub, projectId, id, 'h1');
+      expect(upload.statusCode).toBe(409);
+      expect(JSON.parse(upload.body).code).toBe('gate_attachments_unsupported');
+      const answer = await answerGate(sub, projectId, id, 'h1', {
+        answer: 'Use this file',
+        attachmentIds: ['a1'],
+      });
+      expect(answer.statusCode).toBe(409);
+      expect(JSON.parse(answer.body).code).toBe('gate_attachments_unsupported');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META'))).toEqual(before);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      const detail = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${id}`,
+        pathParameters: { projectId, intentId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(detail.body).intent.gateAttachmentsSupported).toBe(false);
+      expect(
+        (await answerGate(sub, projectId, id, 'h1', { answer: 'Continue without files' }))
+          .statusCode,
+      ).toBe(200);
+    },
+  );
   it('shares uploads from two collaborators, accepts them from a third, and tombstones late files', async () => {
     const a = `a-${randomUUID()}`,
       b = `b-${randomUUID()}`,
@@ -16782,6 +16836,7 @@ describe('files supplied with a human answer', () => {
     seedGate(id, 'h1');
     const metaKey = keyOf(`EXEC#${id}`, 'META');
     procStore.get(metaKey).status = 'WAITING';
+    enableGateAttachments(id);
     s3Mock
       .on(HeadObjectCommand)
       .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
@@ -16895,6 +16950,7 @@ describe('files supplied with a human answer', () => {
     const { id } = JSON.parse((await createIntent(sub, projectId)).body);
     seedGate(id, 'h1');
     procStore.get(keyOf(`EXEC#${id}`, 'META')).status = 'WAITING';
+    enableGateAttachments(id);
     const reserved = await reserve(sub, projectId, id, 'h1');
     expect(reserved.statusCode).toBe(200);
     const upload = JSON.parse(reserved.body).uploads[0];
@@ -16936,6 +16992,9 @@ describe('files supplied with a human answer', () => {
     expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).attachments).toEqual(
       meta.answerAttachments,
     );
+    // Previously accepted files remain downloadable even when support is no
+    // longer confirmed for this execution (for example, after a relaunch).
+    meta.gateAttachmentsRunId = null;
     const download = await list(sub, projectId, id, { download: upload.attachmentId });
     expect(download.statusCode).toBe(200);
     expect(JSON.parse(download.body).url).toContain('versionId=committed');
