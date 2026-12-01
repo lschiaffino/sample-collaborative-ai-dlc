@@ -42,6 +42,7 @@ const listComposes = vi.fn();
 const composeReportUpload = vi.fn();
 const attachments = vi.fn();
 const attachmentUploadUrls = vi.fn();
+const deleteAttachment = vi.fn();
 const trackerAttachments = vi.fn();
 const importTrackerAttachment = vi.fn();
 vi.mock('@/services/intents', () => ({
@@ -54,6 +55,7 @@ vi.mock('@/services/intents', () => ({
     composeReportUpload: (...a: unknown[]) => composeReportUpload(...a),
     attachments: (...a: unknown[]) => attachments(...a),
     attachmentUploadUrls: (...a: unknown[]) => attachmentUploadUrls(...a),
+    deleteAttachment: (...a: unknown[]) => deleteAttachment(...a),
     trackerAttachments: (...a: unknown[]) => trackerAttachments(...a),
     importTrackerAttachment: (...a: unknown[]) => importTrackerAttachment(...a),
   },
@@ -193,6 +195,7 @@ describe('IntentComposePage', () => {
     composeReportUpload.mockReset();
     attachments.mockReset().mockResolvedValue({ attachments: [], attachmentRevision: 0 });
     attachmentUploadUrls.mockReset();
+    deleteAttachment.mockReset().mockResolvedValue({});
     getProjectCapabilities.mockReset().mockResolvedValue({
       available: ['kiro', 'claude'],
       runtimeClis: [
@@ -325,6 +328,27 @@ describe('IntentComposePage', () => {
     await screen.findByText('spec.pdf: not imported');
     expect(trackerAttachments).toHaveBeenCalledTimes(2);
     expect(importTrackerAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes files using the current revision and keeps them visible if deletion fails', async () => {
+    const first = { attachmentId: 'a1', filename: 'spec.pdf', size: 10 };
+    const second = { attachmentId: 'a2', filename: 'notes.md', size: 20 };
+    get.mockResolvedValue(draftIntent({ attachments: [first, second], attachmentRevision: 7 }));
+    attachments.mockResolvedValue({ attachments: [second], attachmentRevision: 8 });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Remove spec.pdf' }));
+    expect(deleteAttachment).toHaveBeenCalledWith('p1', 'i1', 'a1', 7);
+    await waitFor(() => expect(screen.queryByText('spec.pdf')).not.toBeInTheDocument());
+    expect(screen.getByText('notes.md')).toBeInTheDocument();
+
+    deleteAttachment.mockRejectedValueOnce(new Error('Could not remove file'));
+    await user.click(screen.getByRole('button', { name: 'Remove notes.md' }));
+    expect(deleteAttachment).toHaveBeenLastCalledWith('p1', 'i1', 'a2', 8);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not remove file');
+    expect(screen.getByText('notes.md')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove notes.md' })).toBeEnabled();
   });
 
   it('uploads PDF, DOCX, and XLSX originals to reach the 50-file limit', async () => {
