@@ -785,6 +785,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     scope,
     planWarnings,
     attachments,
+    answerAttachments,
+    pendingGateAttachments,
     pendingAttachmentUploads,
     pendingAttachmentDeletions,
     ifAttachmentRevision = null,
@@ -1106,10 +1108,22 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       sets.push('planWarnings = :pwn');
       values[':pwn'] = Array.isArray(planWarnings) && planWarnings.length ? planWarnings : null;
     }
-    if (attachments !== undefined) {
-      if (!Array.isArray(attachments)) throw new Error('attachments must be an array');
-      sets.push('attachments = :att');
-      values[':att'] = attachments;
+    if (
+      attachments !== undefined ||
+      answerAttachments !== undefined ||
+      pendingGateAttachments !== undefined
+    ) {
+      for (const [field, value] of Object.entries({
+        attachments,
+        answerAttachments,
+        pendingGateAttachments,
+      })) {
+        if (value === undefined) continue;
+        if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
+        const placeholder = field === 'attachments' ? ':att' : `:${field}`;
+        sets.push(`${field} = ${placeholder}`);
+        values[placeholder] = value;
+      }
       if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
         throw new Error(
           'ifAttachmentRevision must be a non-negative integer when updating attachments',
@@ -1196,6 +1210,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (ifAttachmentRevision !== null) {
       conditions.push(
+        'attribute_exists(pk)',
         '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
       );
       params.ExpressionAttributeValues[':ifAttachmentRevision'] = ifAttachmentRevision;
@@ -1884,12 +1899,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     answeredBy,
     answeredByName,
     answeredAt,
+    attachments,
   }) => ({
     TableName: table(),
     Key: humanTaskKey(executionId, humanTaskId),
     ConditionExpression: '#status = :pending',
     UpdateExpression:
-      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk',
+      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk' +
+      (attachments?.length ? ', attachments = :attachments' : ''),
     ExpressionAttributeNames: { '#status': 'status' },
     ExpressionAttributeValues: {
       ':pending': 'pending',
@@ -1898,6 +1915,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ':by': answeredBy ?? null,
       ':byName': answeredByName ?? null,
       ':ts': answeredAt,
+      ...(attachments?.length ? { ':attachments': attachments } : {}),
       ':g2sk': executionTypeStateIndex({
         executionId,
         type: 'HUMAN',
@@ -1931,6 +1949,17 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   const answerHumanTask = async (input) => {
     try {
       const update = humanTaskAnswerUpdate({ ...input, answeredAt: now() });
+      if (input.attachmentUpdate) {
+        // The META update already checks run ownership; retain only the
+        // stage check so the transaction never targets META twice.
+        await updateExecution({
+          executionId: input.executionId,
+          ifOrchestratorRunId: input.ifOrchestratorRunId,
+          ...input.attachmentUpdate,
+          additionalWrites: [...humanTaskAnswerOwnershipChecks(input).slice(1), { Update: update }],
+        });
+        return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
+      }
       if (input.ifOrchestratorRunId) {
         await transact([...humanTaskAnswerOwnershipChecks(input), { Update: update }]);
         // Transactions have no ALL_NEW. Read the committed callback, which may
@@ -1962,8 +1991,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       now: ts,
     });
     try {
-      await transact([
-        ...humanTaskAnswerOwnershipChecks(answerInput),
+      const writes = [
         { Update: humanTaskAnswerUpdate({ ...answerInput, answeredAt: ts }) },
         {
           Put: {
@@ -1972,7 +2000,17 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
             ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
           },
         },
-      ]);
+      ];
+      if (answerInput.attachmentUpdate) {
+        await updateExecution({
+          executionId: answerInput.executionId,
+          ifOrchestratorRunId: answerInput.ifOrchestratorRunId,
+          ...answerInput.attachmentUpdate,
+          additionalWrites: [...humanTaskAnswerOwnershipChecks(answerInput).slice(1), ...writes],
+        });
+      } else {
+        await transact([...humanTaskAnswerOwnershipChecks(answerInput), ...writes]);
+      }
       return {
         answered: await getHumanTask(answerInput.executionId, answerInput.humanTaskId, {
           consistentRead: true,
