@@ -163,6 +163,7 @@ interface OutputPane {
 }
 
 interface IntentContextValue {
+  attachmentVersion: number;
   projectId: string;
   intentId: string;
   detail: IntentDetail | null;
@@ -414,6 +415,7 @@ export function IntentProvider({
   // Live agent.question gates accumulated by humanTaskId (D3 multi-gate).
   // Seeded from the assembled detail, then upserted on each agent.question.
   const [liveGates, setLiveGates] = useState<Map<string, IntentGate>>(new Map());
+  const [attachmentVersion, setAttachmentVersion] = useState(0);
 
   // Live streamed output appended per stage instance; durable history is
   // seeded lazily per pane (see ensureOutputs). `outputBufRef` holds the
@@ -953,7 +955,10 @@ export function IntentProvider({
   useEffect(
     () =>
       realtimeService.onStatusChange((status) => {
-        if (status === 'connected') catchUpSeededOutputs();
+        if (status === 'connected') {
+          catchUpSeededOutputs();
+          setAttachmentVersion((version) => version + 1);
+        }
       }),
     [catchUpSeededOutputs],
   );
@@ -1064,6 +1069,7 @@ export function IntentProvider({
         scheduleLoad();
         return;
       }
+      if (evt.action === 'intent.attachments') setAttachmentVersion((version) => version + 1);
       // Stage/execution/metric/note/steering/unit transitions → refetch the
       // assembled DTO (debounced — lane bursts coalesce into one fetch).
       if (
@@ -1451,6 +1457,7 @@ export function IntentProvider({
   return (
     <IntentContext.Provider
       value={{
+        attachmentVersion,
         projectId,
         intentId,
         detail,
